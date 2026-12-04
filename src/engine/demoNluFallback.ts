@@ -179,12 +179,14 @@ export function parseWithDemoFallback(rawInput: string, state: DistributionState
     };
   }
 
-  // 6. Payment intent ("Saleem ne 500 rupay payment di")
+  // 6. Payment intent ("Saleem ne 500 rupay payment di" or shorthand "Saleem 500")
+  const saleItems = extractProductQuantities(normalized, state);
   if (
-    /(payment|paid|pay|cash|rupay|rs\.?|pkr|diya|diye|di\b|wasool|vasool|jama|ادائیگی|وصول)/i.test(
+    saleItems.length === 0 &&
+    (/(payment|paid|pay|cash|rupay|rs\.?|pkr|diya|diye|di\b|wasool|vasool|jama|ادائیگی|وصول)/i.test(
       lower
-    ) &&
-    extractProductQuantities(normalized, state).length === 0
+    ) ||
+      (Boolean(shopName) && /\b\d{2,7}\b/.test(normalized)))
   ) {
     const amountMatch = normalized.replace(/,/g, '').match(/(\d{2,7})/);
     const amountPkr = amountMatch ? parseInt(amountMatch[1], 10) : 0;
@@ -196,7 +198,6 @@ export function parseWithDemoFallback(rawInput: string, state: DistributionState
   }
 
   // 7. Sale intent ("Saleem Dukanwala ne 8 bread aur 3 cake utarey")
-  const saleItems = extractProductQuantities(normalized, state);
   if (saleItems.length > 0) {
     // Check if upfront cash was mentioned alongside sale
     let paymentReceivedPkr = 0;
@@ -210,6 +211,11 @@ export function parseWithDemoFallback(rawInput: string, state: DistributionState
       items: saleItems,
       paymentReceivedPkr,
     };
+  }
+
+  // 8. Rate / price query
+  if (/(rate|price|qeemat|kitne\s+ka|bread|cake)/i.test(lower) && !shopName) {
+    return { intent: 'check_stock' };
   }
 
   return {

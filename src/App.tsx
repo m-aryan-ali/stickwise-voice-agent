@@ -301,7 +301,7 @@ export default function App() {
         </header>
 
         {/* Page Viewport */}
-        <main className="flex-1 p-5 sm:p-6 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-5 sm:p-6 pb-10 max-w-[1440px] w-full mx-auto">
           {activePage === 'dashboard' && (
             <DashboardPage
               state={state}
@@ -345,25 +345,18 @@ export default function App() {
         </main>
       </div>
 
-      {/* Floating Voice Copilot Button (when not on Sales Agent page & drawer closed) */}
-      {activePage !== 'sales-agent' && !voiceDrawerOpen && (
-        <button
-          type="button"
-          onClick={() => setVoiceDrawerOpen(true)}
-          className="fixed bottom-5 right-5 z-30 inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-[#16C79A] hover:bg-[#14B8A6] text-[#0B111E] text-sm font-semibold shadow-xl transition-transform hover:scale-[1.02]"
-          aria-label="Open Floating Voice Copilot"
-        >
-          <Mic className="h-4 w-4" />
-          <span>Voice Copilot</span>
-        </button>
-      )}
-
       {/* Floating Voice Copilot Drawer */}
       {voiceDrawerOpen && activePage !== 'sales-agent' && (
-        <div className="fixed inset-0 z-40 flex justify-end bg-black/50 backdrop-blur-[1px]">
-          <div className="w-full max-w-lg h-full bg-[#0E1626] border-l border-white/10 flex flex-col shadow-2xl">
-            <div className="flex items-center justify-between px-4 py-3 border-b border-white/[0.08]">
-              <span className="text-sm font-semibold text-white">Quick Voice Copilot Drawer</span>
+        <div
+          className="fixed inset-0 z-40 flex justify-end bg-black/50 backdrop-blur-[1px]"
+          onClick={() => setVoiceDrawerOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg h-full bg-[#0E1626] border-l border-white/10 flex flex-col min-h-0 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-white/[0.08]">
+              <span className="text-sm font-semibold text-white">Voice Copilot Drawer</span>
               <button
                 type="button"
                 onClick={() => setVoiceDrawerOpen(false)}
@@ -373,7 +366,7 @@ export default function App() {
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="flex-1 p-3 overflow-hidden">
+            <div className="flex-1 min-h-0 p-3 flex flex-col">
               <VoiceCopilotPanel
                 state={state}
                 pipelineStatus={pipelineStatus}

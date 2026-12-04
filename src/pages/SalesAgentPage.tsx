@@ -32,9 +32,9 @@ export const SalesAgentPage: React.FC<SalesAgentPageProps> = ({
   onOpenInvoice,
 }) => {
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+    <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
       {/* Main Voice & Chat Copilot Workspace */}
-      <div className="xl:col-span-8 flex flex-col min-h-[600px]">
+      <div className="xl:col-span-8 flex flex-col h-[calc(100vh-8.5rem)] min-h-[460px] max-h-[760px]">
         <VoiceCopilotPanel
           state={state}
           pipelineStatus={pipelineStatus}

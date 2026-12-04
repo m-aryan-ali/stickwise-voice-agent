@@ -251,29 +251,45 @@ async function startServer() {
 
     try {
       const { ai } = createAiClients(apiKey);
+      const cleanMimeType = mimeType.split(';')[0].trim() || 'audio/webm';
       const hints = (vocabularyHints ?? []).join(', ');
       const prompt = [
         'Transcribe this Pakistani van-distribution voice command accurately.',
         'mode="smart". Preserve Roman Urdu, Urdu, or English words cleanly with numeric digits for quantities and PKR amounts.',
         hints ? `Domain vocabulary hints (shops & SKUs): ${hints}` : '',
-        'Return ONLY the transcribed command text with no commentary.',
+        'Return ONLY the transcribed command text with no commentary. If silence or unintelligible, return an empty string.',
       ]
         .filter(Boolean)
         .join(' ');
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-transcribe',
-        contents: {
-          parts: [
-            { inlineData: { mimeType, data: audioBase64 } },
-            { text: prompt },
-          ],
-        },
-      });
+      const runTranscribe = async (model: string) =>
+        ai.models.generateContent({
+          model,
+          contents: {
+            parts: [
+              { inlineData: { mimeType: cleanMimeType, data: audioBase64 } },
+              { text: prompt },
+            ],
+          },
+        });
+
+      let modelUsed = 'gemini-3.5-transcribe';
+      let response;
+      try {
+        response = await runTranscribe(modelUsed);
+      } catch (firstErr: unknown) {
+        const msg = firstErr instanceof Error ? firstErr.message : '';
+        if (msg.includes('404') || msg.includes('400') || msg.toLowerCase().includes('not found')) {
+          modelUsed = 'gemini-4-hydrogen';
+          response = await runTranscribe(modelUsed);
+        } else {
+          throw firstErr;
+        }
+      }
 
       res.json({
         transcript: (response.text ?? '').trim(),
-        modelUsed: 'gemini-3.5-transcribe',
+        modelUsed,
       });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Transcription failed';
