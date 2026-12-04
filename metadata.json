@@ -1,0 +1,6 @@
+{
+  "name": "StockWise",
+  "description": "Voice-first AI distribution, van inventory, and shop credit (khata) copilot for retail and van delivery operators in Pakistan.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
