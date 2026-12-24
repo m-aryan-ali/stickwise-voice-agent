@@ -34,6 +34,84 @@ function normalizeText(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9\u0600-\u06FF\s]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function hasWholePhrase(haystack: string, needle: string): boolean {
+  if (!haystack || !needle) return false;
+  const re = new RegExp(`(^|[^a-z0-9\\u0600-\\u06FF])${escapeRegex(needle)}(?=$|[^a-z0-9\\u0600-\\u06FF])`, 'i');
+  return re.test(haystack);
+}
+
+export function buildShopAliases(name: string, extraAliases?: string[]): string[] {
+  const cleaned = name.trim();
+  const base = cleaned.toLowerCase();
+  const set = new Set<string>();
+  if (base) set.add(base);
+
+  const words = base.split(/\s+/).filter(Boolean);
+  const genericWords = new Set(['store', 'dukan', 'dukanwala', 'shop', 'mart', 'general', 'super', 'bakery', 'traders', 'bazaar', 'bhai', 'and', 'the']);
+  const firstWord = words[0];
+  if (firstWord && firstWord.length >= 3 && !genericWords.has(firstWord)) {
+    set.add(firstWord);
+  }
+  const meaningfulWords = words.filter((w) => !genericWords.has(w));
+  if (meaningfulWords.length > 0) {
+    set.add(meaningfulWords.join(' '));
+  }
+
+  for (const alias of extraAliases ?? []) {
+    const a = alias.trim().toLowerCase();
+    if (a) set.add(a);
+  }
+
+  return Array.from(set);
+}
+
+export function buildProductAliases(name: string, extraAliases?: string[]): string[] {
+  const cleaned = name.trim();
+  const base = cleaned.toLowerCase();
+  const set = new Set<string>();
+  if (base) {
+    set.add(base);
+    if (!base.endsWith('s') && base.length >= 3) {
+      set.add(`${base}s`);
+    }
+  }
+  for (const word of base.split(/\s+/)) {
+    if (word.length >= 3 && !set.has(word)) {
+      set.add(word);
+    }
+  }
+  for (const alias of extraAliases ?? []) {
+    const a = alias.trim().toLowerCase();
+    if (a) set.add(a);
+  }
+  return Array.from(set);
+}
+
+function generateProductSku(name: string, products: Product[]): string {
+  const letters = name.replace(/[^a-zA-Z]/g, '').toUpperCase().slice(0, 3) || 'PRD';
+  const nextNum = products.length + 1;
+  let candidate = `${letters}-${String(nextNum).padStart(3, '0')}`;
+  let bump = nextNum;
+  while (products.some((p) => p.sku.toLowerCase() === candidate.toLowerCase())) {
+    bump += 1;
+    candidate = `${letters}-${String(bump).padStart(3, '0')}`;
+  }
+  return candidate;
+}
+
+const VAN_SYSTEM_SHOP: Shop = {
+  id: 'van_inventory',
+  name: 'Van Inventory',
+  area: 'Stock Load',
+  phone: '',
+  creditBalancePkr: 0,
+  aliases: [],
+};
+
 export function resolveShop(shops: Shop[], query: string): Shop | null {
   const q = normalizeText(query);
   if (!q) return null;
@@ -44,21 +122,34 @@ export function resolveShop(shops: Shop[], query: string): Shop | null {
     if (shop.aliases.some((alias) => normalizeText(alias) === q)) return shop;
   }
 
-  // 2. Substring match on name or aliases
+  // 2. Whole-phrase match (longest first to prevent "ali" matching inside "malik")
+  const candidates: Array<{ shop: Shop; term: string }> = [];
   for (const shop of shops) {
-    const nName = normalizeText(shop.name);
-    if (nName.includes(q) || q.includes(nName)) return shop;
+    candidates.push({ shop, term: normalizeText(shop.name) });
     for (const alias of shop.aliases) {
-      const nAlias = normalizeText(alias);
-      if (nAlias.includes(q) || q.includes(nAlias)) return shop;
+      candidates.push({ shop, term: normalizeText(alias) });
+    }
+  }
+  candidates.sort((a, b) => b.term.length - a.term.length);
+
+  for (const { shop, term } of candidates) {
+    if (term.length >= 2 && (hasWholePhrase(q, term) || hasWholePhrase(term, q))) {
+      return shop;
     }
   }
 
-  // 3. Token overlap
-  const tokens = q.split(' ').filter((t) => t.length >= 3);
+  // 3. Exact token overlap (skip generic shop words)
+  const generic = new Set(['store', 'dukan', 'dukanwala', 'shop', 'mart', 'general', 'super', 'bakery']);
+  const tokens = q.split(' ').filter((t) => t.length >= 3 && !generic.has(t));
   for (const shop of shops) {
-    const haystack = [shop.name, ...shop.aliases].map(normalizeText).join(' ');
-    if (tokens.some((tok) => haystack.includes(tok))) return shop;
+    const shopTokens = new Set(
+      [shop.name, ...shop.aliases]
+        .map(normalizeText)
+        .join(' ')
+        .split(' ')
+        .filter((t) => t.length >= 3 && !generic.has(t))
+    );
+    if (tokens.some((tok) => shopTokens.has(tok))) return shop;
   }
 
   return null;
@@ -75,10 +166,10 @@ export function resolveProduct(products: Product[], query: string): Product | nu
 
   for (const prod of products) {
     const nName = normalizeText(prod.name);
-    if (nName.includes(q) || q.includes(nName)) return prod;
+    if (hasWholePhrase(q, nName) || hasWholePhrase(nName, q)) return prod;
     for (const alias of prod.aliases) {
       const nAlias = normalizeText(alias);
-      if (nAlias.includes(q) || q.includes(nAlias)) return prod;
+      if (hasWholePhrase(q, nAlias) || hasWholePhrase(nAlias, q)) return prod;
     }
   }
 
@@ -95,13 +186,283 @@ export function evaluateIntent(
   sourceCommand: string
 ): EngineResolution {
   switch (parsed.intent) {
+    case 'add_shop': {
+      const rawName = (parsed.name ?? '').trim().replace(/\s+/g, ' ');
+      if (!rawName || rawName.length < 2) {
+        return {
+          kind: 'error',
+          assistantMessage:
+            'Shop ka naam missing hai. Misal ke tor par likhein: "Add shop Malik Store area Gulberg balance 0" ya "Nayi dukan add karo Imran Bakery Station Road".',
+        };
+      }
+
+      const normName = normalizeText(rawName);
+      const duplicate = state.shops.find(
+        (s) => normalizeText(s.name) === normName
+      );
+      if (duplicate) {
+        return {
+          kind: 'error',
+          assistantMessage: `Shop "${duplicate.name}" (${duplicate.area || 'Route'}) pehle se register hai. Current khata balance: ${formatPkr(duplicate.creditBalancePkr)}.`,
+        };
+      }
+
+      const openingBalancePkr = Math.round(Number(parsed.openingBalancePkr ?? 0));
+      if (!Number.isFinite(openingBalancePkr) || openingBalancePkr < 0) {
+        return {
+          kind: 'error',
+          assistantMessage: 'Opening balance invalid hai. Please enter Rs. 0 or a positive amount.',
+        };
+      }
+
+      const area = (parsed.area ?? '').trim() || 'Main Route';
+      const phone = (parsed.phone ?? '').trim() || 'Not provided';
+      const slug = normName.replace(/\s+/g, '_').slice(0, 24) || 'shop';
+      const shopId = `shop_${slug}_${Date.now().toString(36).slice(-4)}`;
+
+      const newShop: Shop = {
+        id: shopId,
+        name: rawName,
+        area,
+        phone,
+        creditBalancePkr: openingBalancePkr,
+        aliases: buildShopAliases(rawName, parsed.aliases),
+      };
+
+      return {
+        kind: 'preview',
+        preview: {
+          previewId: makePreviewId(),
+          actionType: 'ADD_SHOP',
+          shop: newShop,
+          items: [],
+          totalAmountPkr: openingBalancePkr,
+          paidAmountPkr: 0,
+          stockChanges: [],
+          creditChange: {
+            shopId: newShop.id,
+            shopName: newShop.name,
+            before: 0,
+            after: openingBalancePkr,
+          },
+          sourceCommand,
+          notes: parsed.notes || `New shop registered (${area})`,
+        },
+        assistantMessage: `Nayi dukan "${newShop.name}" (${area}) add karne ka preview tayar hai${
+          openingBalancePkr > 0 ? ` — opening khata balance ${formatPkr(openingBalancePkr)}` : ''
+        }. Confirm karne par shop route list mein save ho jayegi.`,
+      };
+    }
+
+    case 'add_product': {
+      const rawName = (parsed.name ?? '').trim().replace(/\s+/g, ' ');
+      if (!rawName || rawName.length < 2) {
+        return {
+          kind: 'error',
+          assistantMessage:
+            'Product ka naam missing hai. Misal ke tor par likhein: "Add product Milk rate 200 stock 50" ya Inventory Check page par form use karein.',
+        };
+      }
+
+      const normName = normalizeText(rawName);
+      const duplicateByName = state.products.find((p) => normalizeText(p.name) === normName);
+      if (duplicateByName) {
+        return {
+          kind: 'error',
+          assistantMessage: `Product "${duplicateByName.name}" (${duplicateByName.sku}) catalog mein pehle se mojood hai (${duplicateByName.vanStock} units on van). Stock barhane ke liye bolein: "Add 20 ${duplicateByName.name} to van".`,
+        };
+      }
+
+      const ratePkr = Math.round(Number(parsed.ratePkr ?? 0));
+      if (!Number.isFinite(ratePkr) || ratePkr <= 0) {
+        return {
+          kind: 'error',
+          assistantMessage: `Product "${rawName}" ka valid sale rate (PKR) batayein — misal: "Add product ${rawName} rate 150 stock 40".`,
+        };
+      }
+
+      const rawCost = parsed.costPkr !== undefined ? Number(parsed.costPkr) : NaN;
+      const costPkr =
+        Number.isFinite(rawCost) && rawCost >= 0 ? Math.round(rawCost) : Math.round(ratePkr * 0.8);
+
+      const openingQty = Math.floor(Number(parsed.quantity ?? 0));
+      if (!Number.isFinite(openingQty) || openingQty < 0) {
+        return {
+          kind: 'error',
+          assistantMessage: 'Opening stock quantity 0 ya positive integer honi chahiye.',
+        };
+      }
+
+      const lowStockThreshold = Math.max(
+        1,
+        Math.floor(Number(parsed.lowStockThreshold ?? 10)) || 10
+      );
+
+      const requestedSku = (parsed.sku ?? '').trim().toUpperCase();
+      if (
+        requestedSku &&
+        state.products.some((p) => p.sku.toLowerCase() === requestedSku.toLowerCase())
+      ) {
+        return {
+          kind: 'error',
+          assistantMessage: `SKU "${requestedSku}" pehle se kisi product ke paas hai. Koi aur SKU likhein ya khaali chhor dein.`,
+        };
+      }
+
+      const sku = requestedSku || generateProductSku(rawName, state.products);
+      const slug = normName.replace(/\s+/g, '_').slice(0, 20) || 'item';
+      const productId = `prod_${slug}_${Date.now().toString(36).slice(-4)}`;
+      const category = (parsed.category ?? '').trim() || 'General Inventory';
+
+      const newProduct: Product = {
+        id: productId,
+        name: rawName,
+        sku,
+        category,
+        ratePkr,
+        costPkr,
+        startingStock: openingQty,
+        vanStock: openingQty,
+        lowStockThreshold,
+        aliases: buildProductAliases(rawName, parsed.aliases),
+      };
+
+      const totalValuePkr = openingQty * ratePkr;
+
+      return {
+        kind: 'preview',
+        preview: {
+          previewId: makePreviewId(),
+          actionType: 'ADD_PRODUCT',
+          shop: VAN_SYSTEM_SHOP,
+          items: openingQty > 0
+            ? [
+                {
+                  productId: newProduct.id,
+                  productName: newProduct.name,
+                  sku: newProduct.sku,
+                  quantity: openingQty,
+                  ratePkr,
+                  lineTotalPkr: totalValuePkr,
+                },
+              ]
+            : [],
+          totalAmountPkr: totalValuePkr,
+          paidAmountPkr: 0,
+          stockChanges: [
+            {
+              productId: newProduct.id,
+              productName: newProduct.name,
+              sku: newProduct.sku,
+              before: 0,
+              after: openingQty,
+            },
+          ],
+          creditChange: {
+            shopId: VAN_SYSTEM_SHOP.id,
+            shopName: VAN_SYSTEM_SHOP.name,
+            before: 0,
+            after: 0,
+          },
+          newProduct,
+          sourceCommand,
+          notes:
+            parsed.notes ||
+            `New SKU ${sku} (${category}) · Rate ${formatPkr(ratePkr)}, Opening ${openingQty}u`,
+        },
+        assistantMessage: `Naya product "${newProduct.name}" (${sku}, ${formatPkr(ratePkr)}/unit) add karne ka preview tayar hai — opening stock ${openingQty} units.`,
+      };
+    }
+
+    case 'restock_inventory': {
+      if (!parsed.items || parsed.items.length === 0) {
+        const knownSkus = state.products.map((p) => p.name).join(', ');
+        return {
+          kind: 'error',
+          assistantMessage: `Restock product aur quantity missing hain. Available products: ${knownSkus}. Misal: "Add 20 bread to van".`,
+        };
+      }
+
+      const aggregated = new Map<string, { product: Product; quantity: number }>();
+      for (const rawItem of parsed.items) {
+        const qty = Math.floor(Number(rawItem.quantity));
+        if (!Number.isFinite(qty) || qty <= 0) {
+          return {
+            kind: 'error',
+            assistantMessage: `Invalid restock quantity (${rawItem.quantity}) for "${rawItem.productQuery}".`,
+          };
+        }
+        const product = resolveProduct(state.products, rawItem.productQuery);
+        if (!product) {
+          const knownSkus = state.products.map((p) => `${p.name} (${p.sku})`).join(', ');
+          return {
+            kind: 'error',
+            assistantMessage: `Product "${rawItem.productQuery}" catalog mein nahi mila. Available: ${knownSkus}. Naya product add karne ke liye bolein: "Add product ${rawItem.productQuery} rate 100 stock ${qty}".`,
+          };
+        }
+        const existing = aggregated.get(product.id);
+        if (existing) {
+          existing.quantity += qty;
+        } else {
+          aggregated.set(product.id, { product, quantity: qty });
+        }
+      }
+
+      const items: LineItem[] = [];
+      const stockChanges: StockChangeSnapshot[] = [];
+      let totalValuePkr = 0;
+
+      for (const { product, quantity } of aggregated.values()) {
+        const lineTotalPkr = product.ratePkr * quantity;
+        totalValuePkr += lineTotalPkr;
+        items.push({
+          productId: product.id,
+          productName: product.name,
+          sku: product.sku,
+          quantity,
+          ratePkr: product.ratePkr,
+          lineTotalPkr,
+        });
+        stockChanges.push({
+          productId: product.id,
+          productName: product.name,
+          sku: product.sku,
+          before: product.vanStock,
+          after: product.vanStock + quantity,
+        });
+      }
+
+      const summary = items.map((i) => `${i.quantity} ${i.productName}`).join(' aur ');
+      return {
+        kind: 'preview',
+        preview: {
+          previewId: makePreviewId(),
+          actionType: 'RESTOCK',
+          shop: VAN_SYSTEM_SHOP,
+          items,
+          totalAmountPkr: totalValuePkr,
+          paidAmountPkr: 0,
+          stockChanges,
+          creditChange: {
+            shopId: VAN_SYSTEM_SHOP.id,
+            shopName: VAN_SYSTEM_SHOP.name,
+            before: 0,
+            after: 0,
+          },
+          sourceCommand,
+          notes: parsed.notes || `Van restock: ${summary}`,
+        },
+        assistantMessage: `Van mein ${summary} load karne ka preview tayar hai (stock value ${formatPkr(totalValuePkr)}). Confirm karne par van stock update ho jayega.`,
+      };
+    }
+
     case 'record_sale': {
       const shop = resolveShop(state.shops, parsed.shopQuery);
       if (!shop) {
         const knownShops = state.shops.map((s) => s.name).join(', ');
         return {
           kind: 'error',
-          assistantMessage: `Dukan "${parsed.shopQuery || 'unknown'}" route list mein nahi mili. Available shops: ${knownShops}.`,
+          assistantMessage: `Dukan "${parsed.shopQuery || 'unknown'}" route list mein nahi mili. Available shops: ${knownShops}. Nayi dukan add karne ke liye bolein: "Add shop ${parsed.shopQuery || 'Shop Name'}".`,
         };
       }
 
@@ -329,10 +690,13 @@ export function evaluateIntent(
     }
 
     case 'reverse_transaction': {
-      const activeTxList = state.transactions.filter(
+      const allActiveTxs = state.transactions.filter(
         (tx) => tx.status === 'COMMITTED' && tx.type !== 'REVERSAL'
       );
-      if (activeTxList.length === 0) {
+      const reversibleTxList = allActiveTxs.filter(
+        (tx) => tx.type !== 'ADD_SHOP' && tx.type !== 'ADD_PRODUCT'
+      );
+      if (allActiveTxs.length === 0) {
         return {
           kind: 'error',
           assistantMessage: `Abhi ledger mein koi active transaction nahi hai jisko reverse kiya ja sake.`,
@@ -341,18 +705,34 @@ export function evaluateIntent(
 
       let targetTx: LedgerTransaction | undefined;
       if (parsed.transactionId) {
-        const q = parsed.transactionId.toLowerCase();
-        targetTx = activeTxList.find(
-          (tx) => tx.id.toLowerCase() === q || tx.invoiceId?.toLowerCase() === q
+        const q = parsed.transactionId.trim().toLowerCase();
+        const linkedInvoiceTxId = state.invoices.find(
+          (inv) => inv.invoiceNumber.toLowerCase() === q || inv.id.toLowerCase() === q
+        )?.transactionId;
+        targetTx = allActiveTxs.find(
+          (tx) =>
+            tx.id.toLowerCase() === q ||
+            tx.invoiceId?.toLowerCase() === q ||
+            (linkedInvoiceTxId ? tx.id === linkedInvoiceTxId : false)
         );
       } else {
-        targetTx = activeTxList[0]; // newest first
+        targetTx = reversibleTxList[0]; // newest reversible first
       }
 
       if (!targetTx) {
         return {
           kind: 'error',
-          assistantMessage: `Transaction "${parsed.transactionId}" nahi mili ya pehle hi reverse ho chuki hai.`,
+          assistantMessage: parsed.transactionId
+            ? `Transaction "${parsed.transactionId}" nahi mili ya pehle hi reverse ho chuki hai.`
+            : `Abhi ledger mein koi reversible transaction (Sale / Payment / Return / Restock) nahi hai.`,
+        };
+      }
+
+      if (targetTx.type === 'ADD_SHOP' || targetTx.type === 'ADD_PRODUCT') {
+        const label = targetTx.type === 'ADD_SHOP' ? 'Shop registration' : 'Product registration';
+        return {
+          kind: 'error',
+          assistantMessage: `${label} entry (${targetTx.id} · ${targetTx.shopName}) ko ledger se void/reverse nahi kiya ja sakta.`,
         };
       }
 
@@ -366,18 +746,26 @@ export function evaluateIntent(
       };
 
       // Exact delta restoration: delta = before - after
-      const stockChanges: StockChangeSnapshot[] = targetTx.stockChanges.map((sc) => {
+      const stockChanges: StockChangeSnapshot[] = [];
+      for (const sc of targetTx.stockChanges) {
         const currentProduct = state.products.find((p) => p.id === sc.productId);
         const currentStock = currentProduct ? currentProduct.vanStock : sc.after;
         const delta = sc.before - sc.after;
-        return {
+        const nextStock = currentStock + delta;
+        if (nextStock < 0) {
+          return {
+            kind: 'error',
+            assistantMessage: `${targetTx.id} reverse nahi ho sakti kyunki van mein ${sc.productName} sirf ${currentStock} units baqi hain (reversal ke liye ${Math.abs(delta)} units darkar hain).`,
+          };
+        }
+        stockChanges.push({
           productId: sc.productId,
           productName: sc.productName,
           sku: sc.sku,
           before: currentStock,
-          after: currentStock + delta,
-        };
-      });
+          after: nextStock,
+        });
+      }
 
       const creditDelta = targetTx.creditChange.before - targetTx.creditChange.after;
       const creditChange: CreditChangeSnapshot = {
@@ -489,7 +877,7 @@ export function evaluateIntent(
         kind: 'error',
         assistantMessage:
           parsed.reason ||
-          'Command samajh nahi aayi. Misal ke tor par bolein: "Saleem Dukanwala ne 8 bread aur 3 cake utarey" ya "Van mein kitna stock baqi hai?"',
+          'Command samajh nahi aayi. Misal ke tor par bolein: "Add shop Malik Store area Gulberg", "Saleem Dukanwala ne 8 bread aur 3 cake utarey", ya "Van mein kitna stock baqi hai?"',
       };
   }
 }
@@ -504,7 +892,198 @@ export function commitTransactionPreview(
   confirmationMessage: string;
   ttsText: string;
 } {
-  // Re-verify stock safety deterministically at commit time
+  const now = new Date().toISOString();
+  const txId = `TX-${String(state.nextTxNum).padStart(4, '0')}`;
+
+  // Handle adding a new shop deterministically
+  if (preview.actionType === 'ADD_SHOP') {
+    const cleanName = preview.shop.name.trim().replace(/\s+/g, ' ');
+    const normName = normalizeText(cleanName);
+    if (!normName) {
+      throw new Error('Shop name is required.');
+    }
+    const existing = state.shops.find((s) => normalizeText(s.name) === normName);
+    if (existing) {
+      throw new Error(`Shop "${existing.name}" already exists in the route list.`);
+    }
+
+    const openingBalancePkr = Math.round(Number(preview.shop.creditBalancePkr ?? 0));
+    if (!Number.isFinite(openingBalancePkr) || openingBalancePkr < 0) {
+      throw new Error('Opening balance must be Rs. 0 or a positive amount.');
+    }
+
+    const newShop: Shop = {
+      ...preview.shop,
+      name: cleanName,
+      area: preview.shop.area.trim() || 'Main Route',
+      phone: preview.shop.phone.trim() || 'Not provided',
+      creditBalancePkr: openingBalancePkr,
+      aliases: buildShopAliases(cleanName, preview.shop.aliases),
+    };
+
+    const creditChange: CreditChangeSnapshot = {
+      shopId: newShop.id,
+      shopName: newShop.name,
+      before: 0,
+      after: openingBalancePkr,
+    };
+
+    const transaction: LedgerTransaction = {
+      id: txId,
+      type: 'ADD_SHOP',
+      status: 'COMMITTED',
+      timestamp: now,
+      shopId: newShop.id,
+      shopName: newShop.name,
+      items: [],
+      totalAmountPkr: openingBalancePkr,
+      paidAmountPkr: 0,
+      stockChanges: [],
+      creditChange,
+      sourceCommand: preview.sourceCommand,
+      notes: preview.notes || `New shop registered (${newShop.area})`,
+    };
+
+    const nextState: DistributionState = {
+      ...state,
+      shops: [...state.shops, newShop],
+      transactions: [transaction, ...state.transactions],
+      nextTxNum: state.nextTxNum + 1,
+      lastUpdated: now,
+    };
+
+    const balNote = openingBalancePkr > 0 ? ` Opening khata: ${formatPkr(openingBalancePkr)}.` : '';
+    const confirmationMessage = `Nayi dukan "${newShop.name}" (${newShop.area}) add ho gayi!${balNote} Ab aap is dukan par sales aur payments record kar sakte hain.`;
+    const ttsText = `Nayi dukan ${newShop.name} route list mein shamil ho gayi hai.`;
+
+    return {
+      nextState,
+      transaction,
+      confirmationMessage,
+      ttsText,
+    };
+  }
+
+  // Handle adding a new product deterministically
+  if (preview.actionType === 'ADD_PRODUCT' && preview.newProduct) {
+    const cleanName = preview.newProduct.name.trim().replace(/\s+/g, ' ');
+    const normName = normalizeText(cleanName);
+    if (!normName) {
+      throw new Error('Product name is required.');
+    }
+    const existingByName = state.products.find((p) => normalizeText(p.name) === normName);
+    if (existingByName) {
+      throw new Error(`Product "${existingByName.name}" already exists in the catalog.`);
+    }
+    const existingBySku = state.products.find(
+      (p) => p.sku.toLowerCase() === preview.newProduct!.sku.toLowerCase()
+    );
+    if (existingBySku) {
+      throw new Error(`SKU "${existingBySku.sku}" is already assigned to ${existingBySku.name}.`);
+    }
+
+    const openingQty = Math.max(0, Math.floor(Number(preview.newProduct.vanStock ?? 0)));
+    const newProduct: Product = {
+      ...preview.newProduct,
+      name: cleanName,
+      startingStock: openingQty,
+      vanStock: openingQty,
+      aliases: buildProductAliases(cleanName, preview.newProduct.aliases),
+    };
+
+    const stockChanges: StockChangeSnapshot[] = [
+      {
+        productId: newProduct.id,
+        productName: newProduct.name,
+        sku: newProduct.sku,
+        before: 0,
+        after: openingQty,
+      },
+    ];
+
+    const totalValuePkr = openingQty * newProduct.ratePkr;
+    const transaction: LedgerTransaction = {
+      id: txId,
+      type: 'ADD_PRODUCT',
+      status: 'COMMITTED',
+      timestamp: now,
+      shopId: VAN_SYSTEM_SHOP.id,
+      shopName: `${newProduct.name} (${newProduct.sku})`,
+      items:
+        openingQty > 0
+          ? [
+              {
+                productId: newProduct.id,
+                productName: newProduct.name,
+                sku: newProduct.sku,
+                quantity: openingQty,
+                ratePkr: newProduct.ratePkr,
+                lineTotalPkr: totalValuePkr,
+              },
+            ]
+          : [],
+      totalAmountPkr: totalValuePkr,
+      paidAmountPkr: 0,
+      stockChanges,
+      creditChange: {
+        shopId: VAN_SYSTEM_SHOP.id,
+        shopName: VAN_SYSTEM_SHOP.name,
+        before: 0,
+        after: 0,
+      },
+      sourceCommand: preview.sourceCommand,
+      notes:
+        preview.notes ||
+        `New product ${newProduct.name} (${newProduct.sku}) @ ${formatPkr(newProduct.ratePkr)}`,
+    };
+
+    const nextState: DistributionState = {
+      ...state,
+      products: [...state.products, newProduct],
+      transactions: [transaction, ...state.transactions],
+      nextTxNum: state.nextTxNum + 1,
+      lastUpdated: now,
+    };
+
+    const confirmationMessage = `Naya product "${newProduct.name}" (${newProduct.sku}) catalog mein add ho gaya! Rate: ${formatPkr(newProduct.ratePkr)} · Van stock: ${openingQty} units.`;
+    const ttsText = `Naya product ${newProduct.name} ${openingQty} units ke sath van inventory mein add ho gaya hai.`;
+
+    return {
+      nextState,
+      transaction,
+      confirmationMessage,
+      ttsText,
+    };
+  }
+
+  // Ensure target reversal has not already been reversed
+  if (preview.actionType === 'REVERSAL' && preview.reversesTx) {
+    const liveTarget = state.transactions.find((t) => t.id === preview.reversesTx!.id);
+    if (!liveTarget || liveTarget.status !== 'COMMITTED') {
+      throw new Error(
+        `Transaction ${preview.reversesTx.id} is already reversed or no longer active.`
+      );
+    }
+    if (liveTarget.type === 'ADD_SHOP' || liveTarget.type === 'ADD_PRODUCT') {
+      throw new Error(`Registration entry ${liveTarget.id} cannot be reversed.`);
+    }
+  }
+
+  // Ensure shop still exists in live state (skip for system van restocks & reversals)
+  const isVanAction = preview.actionType === 'RESTOCK';
+  const liveShop = isVanAction
+    ? VAN_SYSTEM_SHOP
+    : state.shops.find((s) => s.id === preview.shop.id);
+  if (!liveShop && preview.actionType !== 'REVERSAL' && !isVanAction) {
+    throw new Error(`Shop "${preview.shop.name}" was not found in the current route list.`);
+  }
+
+  // Recompute live stock changes using deltas and verify stock safety
+  const stockDeltaByProduct = new Map<string, number>();
+  for (const sc of preview.stockChanges) {
+    stockDeltaByProduct.set(sc.productId, sc.after - sc.before);
+  }
+
   if (preview.actionType === 'SALE') {
     for (const item of preview.items) {
       const prod = state.products.find((p) => p.id === item.productId);
@@ -516,8 +1095,50 @@ export function commitTransactionPreview(
     }
   }
 
-  const now = new Date().toISOString();
-  const txId = `TX-${String(state.nextTxNum).padStart(4, '0')}`;
+  const liveStockChanges: StockChangeSnapshot[] = preview.stockChanges.map((sc) => {
+    const prod = state.products.find((p) => p.id === sc.productId);
+    const delta = sc.after - sc.before;
+    const before = prod ? prod.vanStock : sc.before;
+    const after = before + delta;
+    if (after < 0) {
+      throw new Error(
+        `Insufficient van stock for ${sc.productName}: available ${before}, required ${Math.abs(delta)}.`
+      );
+    }
+    return {
+      productId: sc.productId,
+      productName: sc.productName,
+      sku: sc.sku,
+      before,
+      after,
+    };
+  });
+
+  // Apply stock deltas deterministically (also update startingStock on restock / restock reversal)
+  const adjustStartingStock =
+    preview.actionType === 'RESTOCK' ||
+    (preview.actionType === 'REVERSAL' && preview.reversesTx?.type === 'RESTOCK');
+  const nextProducts = state.products.map((prod) => {
+    const delta = stockDeltaByProduct.get(prod.id);
+    if (delta === undefined) return prod;
+    return {
+      ...prod,
+      vanStock: prod.vanStock + delta,
+      startingStock: adjustStartingStock ? Math.max(0, prod.startingStock + delta) : prod.startingStock,
+    };
+  });
+
+  // Recompute live shop credit snapshot using delta (safe for queued sequential previews)
+  const creditDelta = preview.creditChange.after - preview.creditChange.before;
+  const liveCreditBefore = liveShop ? liveShop.creditBalancePkr : preview.creditChange.before;
+  const liveCreditAfter = liveCreditBefore + creditDelta;
+  const liveCreditChange: CreditChangeSnapshot = {
+    shopId: preview.shop.id,
+    shopName: liveShop ? liveShop.name : preview.shop.name,
+    before: liveCreditBefore,
+    after: liveCreditAfter,
+  };
+
   let invoice: Invoice | undefined;
   let nextInvoiceNum = state.nextInvoiceNum;
 
@@ -530,14 +1151,14 @@ export function commitTransactionPreview(
       transactionId: txId,
       timestamp: now,
       shopId: preview.shop.id,
-      shopName: preview.shop.name,
-      shopArea: preview.shop.area,
+      shopName: liveShop ? liveShop.name : preview.shop.name,
+      shopArea: liveShop ? liveShop.area : preview.shop.area,
       items: preview.items,
       subtotalPkr: preview.totalAmountPkr,
       paidPkr: preview.paidAmountPkr,
       balanceDuePkr: balanceDue,
-      previousShopBalancePkr: preview.creditChange.before,
-      newShopBalancePkr: preview.creditChange.after,
+      previousShopBalancePkr: liveCreditBefore,
+      newShopBalancePkr: liveCreditAfter,
       status:
         preview.paidAmountPkr >= preview.totalAmountPkr
           ? 'PAID'
@@ -548,24 +1169,12 @@ export function commitTransactionPreview(
     nextInvoiceNum += 1;
   }
 
-  // Apply stock deltas deterministically
-  const nextProducts = state.products.map((prod) => {
-    const sc = preview.stockChanges.find((c) => c.productId === prod.id);
-    if (!sc) return prod;
-    const delta = sc.after - sc.before;
-    return {
-      ...prod,
-      vanStock: Math.max(0, prod.vanStock + delta),
-    };
-  });
-
   // Apply shop credit delta deterministically
-  const creditDelta = preview.creditChange.after - preview.creditChange.before;
   const nextShops = state.shops.map((shop) => {
     if (shop.id !== preview.shop.id) return shop;
     return {
       ...shop,
-      creditBalancePkr: shop.creditBalancePkr + creditDelta,
+      creditBalancePkr: liveCreditAfter,
     };
   });
 
@@ -595,12 +1204,12 @@ export function commitTransactionPreview(
     status: 'COMMITTED',
     timestamp: now,
     shopId: preview.shop.id,
-    shopName: preview.shop.name,
+    shopName: liveShop ? liveShop.name : preview.shop.name,
     items: preview.items,
     totalAmountPkr: preview.totalAmountPkr,
     paidAmountPkr: preview.paidAmountPkr,
-    stockChanges: preview.stockChanges,
-    creditChange: preview.creditChange,
+    stockChanges: liveStockChanges,
+    creditChange: liveCreditChange,
     invoiceId: invoice?.id,
     reversesTxId: preview.reversesTx?.id,
     sourceCommand: preview.sourceCommand,
@@ -627,15 +1236,19 @@ export function commitTransactionPreview(
 
   if (preview.actionType === 'SALE' && invoice) {
     const itemDesc = preview.items.map((i) => `${i.quantity} ${i.productName}`).join(' aur ');
-    confirmationMessage = `Confirm ho gaya! ${preview.shop.name} ke liye ${invoice.invoiceNumber} (${formatPkr(preview.totalAmountPkr)}) generate ho gaya. Naya khata balance: ${formatPkr(preview.creditChange.after)}.`;
-    ttsText = `${preview.shop.name} ke liye ${itemDesc} ka bill ${preview.totalAmountPkr} rupay confirm ho gaya. Invoice number ${invoice.invoiceNumber} tayar hai.`;
+    confirmationMessage = `Confirm ho gaya! ${liveCreditChange.shopName} ke liye ${invoice.invoiceNumber} (${formatPkr(preview.totalAmountPkr)}) generate ho gaya. Naya khata balance: ${formatPkr(liveCreditAfter)}.`;
+    ttsText = `${liveCreditChange.shopName} ke liye ${itemDesc} ka bill ${preview.totalAmountPkr} rupay confirm ho gaya. Invoice number ${invoice.invoiceNumber} tayar hai.`;
   } else if (preview.actionType === 'PAYMENT') {
-    confirmationMessage = `Payment record ho gayi! ${preview.shop.name} se ${formatPkr(preview.totalAmountPkr)} wasool. Naya balance: ${formatPkr(preview.creditChange.after)}.`;
-    ttsText = `${preview.shop.name} se ${preview.totalAmountPkr} rupay payment receive ho gayi. Naya balance ${preview.creditChange.after} rupay hai.`;
+    confirmationMessage = `Payment record ho gayi! ${liveCreditChange.shopName} se ${formatPkr(preview.totalAmountPkr)} wasool. Naya balance: ${formatPkr(liveCreditAfter)}.`;
+    ttsText = `${liveCreditChange.shopName} se ${preview.totalAmountPkr} rupay payment receive ho gayi. Naya balance ${liveCreditAfter} rupay hai.`;
   } else if (preview.actionType === 'RETURN') {
     const itemDesc = preview.items.map((i) => `${i.quantity} ${i.productName}`).join(' aur ');
-    confirmationMessage = `Return record ho gaya! ${preview.shop.name} se ${itemDesc} (${formatPkr(preview.totalAmountPkr)}) van stock mein wapis aa gaye. Naya balance: ${formatPkr(preview.creditChange.after)}.`;
-    ttsText = `${preview.shop.name} se ${itemDesc} wapis van stock mein shamil ho gaye aur ${preview.totalAmountPkr} rupay khata kam ho gaya.`;
+    confirmationMessage = `Return record ho gaya! ${liveCreditChange.shopName} se ${itemDesc} (${formatPkr(preview.totalAmountPkr)}) van stock mein wapis aa gaye. Naya balance: ${formatPkr(liveCreditAfter)}.`;
+    ttsText = `${liveCreditChange.shopName} se ${itemDesc} wapis van stock mein shamil ho gaye aur ${preview.totalAmountPkr} rupay khata kam ho gaya.`;
+  } else if (preview.actionType === 'RESTOCK') {
+    const itemDesc = preview.items.map((i) => `${i.quantity} ${i.productName}`).join(' aur ');
+    confirmationMessage = `Restock confirm ho gaya! Van mein ${itemDesc} load ho gaye (value ${formatPkr(preview.totalAmountPkr)}).`;
+    ttsText = `Van inventory mein ${itemDesc} shamil ho gaye hain.`;
   } else {
     confirmationMessage = `Reversal ${txId} commit ho gaya! ${preview.reversesTx?.id} reverse kar diya gaya aur stock/khata restore ho gaye.`;
     ttsText = `Transaction ${preview.reversesTx?.id} reverse kar diya gaya hai aur hisab restore ho gaya hai.`;

@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { FileText, Search } from 'lucide-react';
+import { FileSpreadsheet, FileText, Search } from 'lucide-react';
 import { DistributionState, InvoiceStatus } from '../types';
 import { formatDateTime, formatPkr } from '../utils/formatters';
+import { exportStateToExcel, exportStateToPdf } from '../utils/exportReports';
 
 interface InvoicesPageProps {
   state: DistributionState;
@@ -43,21 +44,39 @@ export const InvoicesPage: React.FC<InvoicesPageProps> = ({ state, onOpenInvoice
           />
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-[#0E1626] border border-white/[0.06]">
-          {FILTERS.map((f) => (
-            <button
-              key={f}
-              type="button"
-              onClick={() => setStatusFilter(f)}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                statusFilter === f
-                  ? 'bg-[#16C79A] text-[#0B111E] font-semibold'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              {f}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#0E1626] border border-white/[0.06]">
+            {FILTERS.map((f) => (
+              <button
+                key={f}
+                type="button"
+                onClick={() => setStatusFilter(f)}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                  statusFilter === f
+                    ? 'bg-[#16C79A] text-[#0B111E] font-semibold'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {f}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => exportStateToExcel(state)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#0E1626] hover:bg-white/10 text-slate-200 border border-white/10 text-xs font-medium transition-colors whitespace-nowrap"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5 text-[#16C79A]" />
+            Excel
+          </button>
+          <button
+            type="button"
+            onClick={() => exportStateToPdf(state)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#0E1626] hover:bg-white/10 text-slate-200 border border-white/10 text-xs font-medium transition-colors whitespace-nowrap"
+          >
+            <FileText className="h-3.5 w-3.5 text-sky-400" />
+            PDF
+          </button>
         </div>
       </div>
 

@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AnimatePresence } from 'motion/react';
 import {
   LayoutDashboard,
   Mic,
@@ -10,6 +11,11 @@ import {
   Menu,
   X,
   Truck,
+  Download,
+  FileSpreadsheet,
+  ChevronDown,
+  CheckCircle2,
+  BookOpen,
 } from 'lucide-react';
 import {
   CopilotMessage,
@@ -21,8 +27,10 @@ import {
 import { createSeedState, STORAGE_KEY } from './engine/seedData';
 import { commitTransactionPreview } from './engine/transactionEngine';
 import { fetchPipelineStatus } from './services/geminiPipeline';
+import { exportStateToExcel, exportStateToPdf } from './utils/exportReports';
 import { ApiCloudStatusModal } from './components/ApiCloudStatusModal';
 import { InvoiceModal } from './components/InvoiceModal';
+import { SplashScreen } from './components/SplashScreen';
 import { VoiceCopilotPanel } from './components/VoiceCopilotPanel';
 import { DashboardPage } from './pages/DashboardPage';
 import { SalesAgentPage } from './pages/SalesAgentPage';
@@ -30,6 +38,7 @@ import { ShopsLedgersPage } from './pages/ShopsLedgersPage';
 import { InvoicesPage } from './pages/InvoicesPage';
 import { RecommendationsPage } from './pages/RecommendationsPage';
 import { InventoryCheckPage } from './pages/InventoryCheckPage';
+import { LearnPage } from './pages/LearnPage';
 
 const NAV_ITEMS: Array<{ id: NavPage; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -38,13 +47,14 @@ const NAV_ITEMS: Array<{ id: NavPage; label: string; icon: React.ComponentType<{
   { id: 'invoices', label: 'Invoices', icon: FileText },
   { id: 'recommendations', label: 'Recommendations', icon: TrendingUp },
   { id: 'inventory', label: 'Inventory Check', icon: Package },
+  { id: 'learn', label: 'Learn & Guide', icon: BookOpen },
 ];
 
 const INITIAL_MESSAGES: CopilotMessage[] = [
   {
     id: 'msg_welcome',
     role: 'assistant',
-    text: 'Assalam-o-Alaikum! Main StockWise hoon. Aap Roman Urdu, Urdu ya English mein delivery, payment, return ya stock check bol sakte hain. Har entry commit karne se pehle confirmation card dikhaya jayega.',
+    text: 'Assalam-o-Alaikum! Main StockWise hoon. Aap Roman Urdu, Urdu ya English mein nayi dukan add karne, naya product / van stock load karne, delivery, payment, return ya stock check bol sakte hain. Har entry commit karne se pehle confirmation card dikhaya jayega.',
     timestamp: new Date().toISOString(),
     engineLabel: 'StockWise Deterministic Copilot',
   },
@@ -78,6 +88,10 @@ export default function App() {
   const [voiceDrawerOpen, setVoiceDrawerOpen] = useState(false);
   const [apiModalOpen, setApiModalOpen] = useState(false);
   const [activeInvoiceId, setActiveInvoiceId] = useState<string | null>(null);
+  const [showSplash, setShowSplash] = useState(true);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exportToast, setExportToast] = useState<string | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const [messages, setMessages] = useState<CopilotMessage[]>(INITIAL_MESSAGES);
 
   const [pipelineStatus, setPipelineStatus] = useState<GeminiPipelineStatus>({
@@ -108,15 +122,60 @@ export default function App() {
     }
   }, [state]);
 
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [exportMenuOpen]);
+
+  const showExportToast = (message: string) => {
+    setExportToast(message);
+    window.setTimeout(() => {
+      setExportToast((prev) => (prev === message ? null : prev));
+    }, 3200);
+  };
+
+  const handleExportExcel = () => {
+    const file = exportStateToExcel(state);
+    setExportMenuOpen(false);
+    showExportToast(`Downloaded ${file}`);
+  };
+
+  const handleExportPdf = () => {
+    const file = exportStateToPdf(state);
+    setExportMenuOpen(false);
+    showExportToast(`Downloaded ${file}`);
+  };
+
+  const handleFinishSplash = useCallback(() => {
+    setShowSplash(false);
+  }, []);
+
+  const handleTryCommandFromLearn = useCallback((cmd: string) => {
+    void navigator.clipboard?.writeText(cmd).catch(() => {});
+    setActivePage('sales-agent');
+    showExportToast(`Copied command — paste or speak it in Sales Agent`);
+  }, []);
+
   const handleCommitFromCopilot = (messageId: string, adjustedPreview: TransactionPreview) => {
     const committed = commitTransactionPreview(state, adjustedPreview);
+    const reconciledPreview: TransactionPreview = {
+      ...adjustedPreview,
+      stockChanges: committed.transaction.stockChanges,
+      creditChange: committed.transaction.creditChange,
+    };
     setState(committed.nextState);
     setMessages((prev) =>
       prev.map((m) =>
         m.id === messageId
           ? {
               ...m,
-              preview: adjustedPreview,
+              preview: reconciledPreview,
               previewStatus: 'confirmed',
               committedTxId: committed.transaction.id,
               committedInvoiceId: committed.invoice?.id,
@@ -159,6 +218,10 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#0B111E] text-slate-100 flex">
+      <AnimatePresence>
+        {showSplash && <SplashScreen onComplete={handleFinishSplash} />}
+      </AnimatePresence>
+
       {/* Mobile Sidebar Backdrop */}
       {mobileMenuOpen && (
         <div
@@ -251,6 +314,9 @@ export default function App() {
               {pipelineStatus.mode === 'live' ? 'Live' : 'Demo'}
             </span>
           </button>
+          <div className="mt-2 px-1 text-center text-[11px] text-slate-500">
+            Created by <span className="text-slate-300 font-medium">Muhammad Aryan Ali</span>
+          </div>
         </div>
       </aside>
 
@@ -278,13 +344,55 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <div ref={exportMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setExportMenuOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#131C2E] hover:bg-white/[0.07] border border-white/10 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Download className="h-3.5 w-3.5 text-[#16C79A]" />
+                <span className="hidden sm:inline">Export</span>
+                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+              </button>
+
+              {exportMenuOpen && (
+                <div className="absolute right-0 mt-2 w-60 rounded-xl bg-[#0E1626] border border-white/15 shadow-2xl overflow-hidden z-50">
+                  <div className="px-3.5 py-2.5 border-b border-white/[0.08] text-[11px] text-slate-400">
+                    Download full route data (Shops, Khata, Stock, Invoices &amp; Ledger)
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleExportExcel}
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-xs text-slate-100 hover:bg-white/[0.06] transition-colors"
+                  >
+                    <FileSpreadsheet className="h-4 w-4 text-[#16C79A] shrink-0" />
+                    <div>
+                      <div className="font-semibold">Download Excel (.xlsx)</div>
+                      <div className="text-[11px] text-slate-400">5 structured sheets</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportPdf}
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-xs text-slate-100 hover:bg-white/[0.06] border-t border-white/[0.06] transition-colors"
+                  >
+                    <FileText className="h-4 w-4 text-sky-400 shrink-0" />
+                    <div>
+                      <div className="font-semibold">Download PDF (.pdf)</div>
+                      <div className="text-[11px] text-slate-400">Formatted printable report</div>
+                    </div>
+                  </button>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={() => setApiModalOpen(true)}
               className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-[#131C2E] hover:bg-white/[0.07] border border-white/10 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap shrink-0"
             >
               <Cloud className="h-3.5 w-3.5 text-[#16C79A]" />
-              <span>API &amp; Cloud Status</span>
+              <span className="hidden md:inline">API &amp; Cloud Status</span>
             </button>
 
             {activePage !== 'sales-agent' && (
@@ -341,7 +449,20 @@ export default function App() {
 
           {activePage === 'recommendations' && <RecommendationsPage state={state} />}
 
-          {activePage === 'inventory' && <InventoryCheckPage state={state} />}
+          {activePage === 'inventory' && (
+            <InventoryCheckPage
+              state={state}
+              onDirectCommit={handleDirectCommit}
+              onOpenVoiceDrawer={() => setVoiceDrawerOpen(true)}
+            />
+          )}
+
+          {activePage === 'learn' && (
+            <LearnPage
+              onNavigate={setActivePage}
+              onTryCommand={handleTryCommandFromLearn}
+            />
+          )}
         </main>
       </div>
 
@@ -393,6 +514,13 @@ export default function App() {
         invoice={activeInvoice}
         onClose={() => setActiveInvoiceId(null)}
       />
+
+      {exportToast && (
+        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-xl bg-[#0E1626] border border-[#16C79A]/40 px-4 py-3 text-xs font-medium text-[#16C79A] shadow-2xl">
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
+          <span>{exportToast}</span>
+        </div>
+      )}
     </div>
   );
 }

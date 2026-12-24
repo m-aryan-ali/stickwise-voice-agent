@@ -8,6 +8,9 @@ import {
   ArrowUpRight,
   ArrowDownLeft,
   RotateCcw,
+  Store,
+  PackagePlus,
+  PackageCheck,
 } from 'lucide-react';
 import { DistributionState, NavPage } from '../types';
 import { computeMetrics } from '../engine/transactionEngine';
@@ -132,8 +135,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     },
     {
       label: 'Remaining Van Stock',
-      value: `${(bread?.vanStock ?? 0) + (cake?.vanStock ?? 0)} units`,
-      sub: `Bread: ${bread?.vanStock ?? 0} · Cake: ${cake?.vanStock ?? 0}`,
+      value: `${state.products.reduce((sum, p) => sum + p.vanStock, 0)} units`,
+      sub:
+        state.products.length <= 3
+          ? state.products.map((p) => `${p.name}: ${p.vanStock}`).join(' · ')
+          : `${state.products
+              .slice(0, 2)
+              .map((p) => `${p.name}: ${p.vanStock}`)
+              .join(' · ')} · +${state.products.length - 2} SKUs`,
       icon: Package,
       iconColor: 'text-[#16C79A]',
     },
@@ -527,13 +536,21 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   ? ArrowUpRight
                   : tx.type === 'PAYMENT'
                   ? ArrowDownLeft
+                  : tx.type === 'ADD_SHOP'
+                  ? Store
+                  : tx.type === 'ADD_PRODUCT'
+                  ? PackagePlus
+                  : tx.type === 'RESTOCK'
+                  ? PackageCheck
                   : RotateCcw;
               const color =
                 tx.status === 'REVERSED'
                   ? 'text-slate-400'
                   : tx.type === 'SALE'
                   ? 'text-[#16C79A]'
-                  : tx.type === 'PAYMENT'
+                  : tx.type === 'ADD_SHOP' || tx.type === 'ADD_PRODUCT'
+                  ? 'text-teal-300'
+                  : tx.type === 'PAYMENT' || tx.type === 'RESTOCK'
                   ? 'text-sky-400'
                   : tx.type === 'RETURN'
                   ? 'text-amber-300'
@@ -563,6 +580,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       <div className="text-xs text-slate-400 truncate mt-0.5">
                         {tx.type === 'PAYMENT'
                           ? 'Cash recovery towards shop khata'
+                          : tx.type === 'ADD_SHOP' || tx.type === 'ADD_PRODUCT'
+                          ? tx.notes || 'Registered in catalog'
+                          : tx.type === 'RESTOCK'
+                          ? `Loaded ${tx.items.map((i) => `+${i.quantity} ${i.productName}`).join(', ')}`
                           : tx.items.map((i) => `${i.quantity} ${i.productName}`).join(', ') ||
                             tx.notes}
                         {' · '}

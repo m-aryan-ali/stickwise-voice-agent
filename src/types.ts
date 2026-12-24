@@ -4,7 +4,8 @@ export type NavPage =
   | 'shops-ledgers'
   | 'invoices'
   | 'recommendations'
-  | 'inventory';
+  | 'inventory'
+  | 'learn';
 
 export interface Product {
   id: string;
@@ -28,7 +29,14 @@ export interface Shop {
   aliases: string[];
 }
 
-export type TransactionType = 'SALE' | 'PAYMENT' | 'RETURN' | 'REVERSAL';
+export type TransactionType =
+  | 'SALE'
+  | 'PAYMENT'
+  | 'RETURN'
+  | 'REVERSAL'
+  | 'ADD_SHOP'
+  | 'ADD_PRODUCT'
+  | 'RESTOCK';
 export type TransactionStatus = 'COMMITTED' | 'REVERSED';
 
 export interface LineItem {
@@ -106,6 +114,32 @@ export interface DistributionState {
 
 export type ParsedIntent =
   | {
+      intent: 'add_shop';
+      name: string;
+      area?: string;
+      phone?: string;
+      openingBalancePkr?: number;
+      aliases?: string[];
+      notes?: string;
+    }
+  | {
+      intent: 'add_product';
+      name: string;
+      sku?: string;
+      category?: string;
+      ratePkr: number;
+      costPkr?: number;
+      quantity?: number;
+      lowStockThreshold?: number;
+      aliases?: string[];
+      notes?: string;
+    }
+  | {
+      intent: 'restock_inventory';
+      items: Array<{ productQuery: string; quantity: number }>;
+      notes?: string;
+    }
+  | {
       intent: 'record_sale';
       shopQuery: string;
       items: Array<{ productQuery: string; quantity: number }>;
@@ -155,6 +189,7 @@ export interface TransactionPreview {
   stockChanges: StockChangeSnapshot[];
   creditChange: CreditChangeSnapshot;
   reversesTx?: LedgerTransaction;
+  newProduct?: Product;
   sourceCommand: string;
   notes?: string;
 }

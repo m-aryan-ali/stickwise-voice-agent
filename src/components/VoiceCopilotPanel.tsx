@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Mic,
   MicOff,
@@ -38,6 +38,9 @@ interface VoiceCopilotPanelProps {
 }
 
 const QUICK_PROMPTS = [
+  'Add product Milk rate 200 stock 50',
+  'Restock 20 bread and 10 cake',
+  'Add shop Malik Store area Gulberg balance 500',
   'Saleem Dukanwala ne 8 bread aur 3 cake utarey',
   'Saleem ne 500 rupay payment di',
   'Ali Store ne 5 cake wapis kiye',
@@ -92,18 +95,7 @@ export const VoiceCopilotPanel: React.FC<VoiceCopilotPanelProps> = ({
   const rafRef = useRef<number | null>(null);
   const timerRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
-  }, [messages, isProcessing]);
-
-  useEffect(() => {
-    return () => {
-      cleanupRecordingResources();
-      stopAudioRef.current?.();
-    };
-  }, []);
-
-  const cleanupRecordingResources = () => {
+  const cleanupRecordingResources = useCallback(() => {
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -130,7 +122,18 @@ export const VoiceCopilotPanel: React.FC<VoiceCopilotPanelProps> = ({
     }
     setAudioLevel(0);
     setRecordingSec(0);
-  };
+  }, []);
+
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
+  }, [messages, isProcessing]);
+
+  useEffect(() => {
+    return () => {
+      cleanupRecordingResources();
+      stopAudioRef.current?.();
+    };
+  }, [cleanupRecordingResources]);
 
   const playSpeech = async (msgId: string, text: string) => {
     stopAudioRef.current?.();
@@ -224,22 +227,37 @@ export const VoiceCopilotPanel: React.FC<VoiceCopilotPanelProps> = ({
   };
 
   const handleConfirm = (msgId: string, adjustedPreview: TransactionPreview) => {
-    const result = onCommitPreview(msgId, adjustedPreview);
-    const confirmMsgId = `msg_c_${Date.now()}`;
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: confirmMsgId,
-        role: 'assistant',
-        text: result.confirmationMessage,
-        timestamp: new Date().toISOString(),
-        ttsPromptText: result.ttsText,
-        committedTxId: result.txId,
-        committedInvoiceId: result.invoiceId,
-      },
-    ]);
-    if (autoSpeak) {
-      void playSpeech(confirmMsgId, result.ttsText);
+    try {
+      const result = onCommitPreview(msgId, adjustedPreview);
+      const confirmMsgId = `msg_c_${Date.now()}`;
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: confirmMsgId,
+          role: 'assistant',
+          text: result.confirmationMessage,
+          timestamp: new Date().toISOString(),
+          ttsPromptText: result.ttsText,
+          committedTxId: result.txId,
+          committedInvoiceId: result.invoiceId,
+        },
+      ]);
+      if (autoSpeak) {
+        void playSpeech(confirmMsgId, result.ttsText);
+      }
+    } catch (err: unknown) {
+      const errText = err instanceof Error ? err.message : 'Transaction commit failed.';
+      onCancelPreview(msgId);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `msg_err_${Date.now()}`,
+          role: 'assistant',
+          text: `Entry commit nahi ho saki: ${errText}`,
+          timestamp: new Date().toISOString(),
+          engineLabel: 'Deterministic Guardrail',
+        },
+      ]);
     }
   };
 
@@ -700,7 +718,7 @@ export const VoiceCopilotPanel: React.FC<VoiceCopilotPanelProps> = ({
           type="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder='Type message (e.g. "Saleem ne 8 bread utarey")...'
+          placeholder='Type message ("Add product Milk rate 200 stock 50", "Restock 20 bread", or sale)...'
           className="flex-1 min-w-0 rounded-lg bg-[#131C2E] border border-white/10 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-[#16C79A] focus:outline-none"
         />
 

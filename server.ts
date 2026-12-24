@@ -42,6 +42,123 @@ function resolveApiKey(req: express.Request): string | null {
 
 const FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
+    name: 'add_shop',
+    description:
+      'Register or add a new retail shop/customer to the distribution route list. Extract the shop name and optional area, phone, opening khata balance, and aliases.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        name: {
+          type: Type.STRING,
+          description: 'New shop name (e.g., Malik Store, Imran Bakery).',
+        },
+        area: {
+          type: Type.STRING,
+          description: 'Optional area, bazaar, or road (e.g., Gulberg, Station Road).',
+        },
+        phone: {
+          type: Type.STRING,
+          description: 'Optional contact phone number.',
+        },
+        openingBalancePkr: {
+          type: Type.NUMBER,
+          description: 'Optional opening credit/khata balance in PKR (0 or positive).',
+        },
+        aliases: {
+          type: Type.ARRAY,
+          description: 'Optional short names or alternate spellings for voice matching.',
+          items: { type: Type.STRING },
+        },
+        notes: {
+          type: Type.STRING,
+          description: 'Optional registration note.',
+        },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'add_product',
+    description:
+      'Add a brand-new product SKU to the van distribution catalog. Extract product name, unit sale rate in PKR, and optional cost price, opening stock quantity, category, SKU, low stock threshold, and aliases.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        name: {
+          type: Type.STRING,
+          description: 'New product name (e.g., Milk, Rusk, Biscuits, Eggs).',
+        },
+        ratePkr: {
+          type: Type.NUMBER,
+          description: 'Unit selling rate in PKR (positive number).',
+        },
+        costPkr: {
+          type: Type.NUMBER,
+          description: 'Optional unit cost price in PKR.',
+        },
+        quantity: {
+          type: Type.INTEGER,
+          description: 'Optional opening van stock quantity loaded (0 or positive integer).',
+        },
+        category: {
+          type: Type.STRING,
+          description: 'Optional product category (e.g., Dairy, Bakery Staples, Snacks).',
+        },
+        sku: {
+          type: Type.STRING,
+          description: 'Optional SKU code (e.g., MLK-003).',
+        },
+        lowStockThreshold: {
+          type: Type.INTEGER,
+          description: 'Optional low stock alert threshold.',
+        },
+        aliases: {
+          type: Type.ARRAY,
+          description: 'Optional alternate names or Roman Urdu aliases.',
+          items: { type: Type.STRING },
+        },
+        notes: {
+          type: Type.STRING,
+          description: 'Optional note.',
+        },
+      },
+      required: ['name', 'ratePkr'],
+    },
+  },
+  {
+    name: 'restock_inventory',
+    description:
+      'Load or add more stock units of one or more existing products into the delivery van inventory.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        items: {
+          type: Type.ARRAY,
+          description: 'List of existing products and positive integer quantities to add to van stock.',
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              productQuery: {
+                type: Type.STRING,
+                description: 'Product name or alias (e.g., Bread, Cake).',
+              },
+              quantity: {
+                type: Type.INTEGER,
+                description: 'Positive integer units to load into van.',
+              },
+            },
+            required: ['productQuery', 'quantity'],
+          },
+        },
+        notes: {
+          type: Type.STRING,
+          description: 'Optional restock note.',
+        },
+      },
+      required: ['items'],
+    },
+  },
+  {
     name: 'record_sale',
     description:
       'Record a van delivery sale of one or more products to a retail shop. Extract the shop name and line items with exact quantities. Do NOT compute prices or totals.',
@@ -329,7 +446,7 @@ async function startServer() {
       'NEVER calculate prices, totals, stock balances, or credit balances yourself.',
       `Registered Shops: ${shopList}`,
       `Van SKU Catalog: ${skuList}`,
-      'Roman Urdu cues: "utarey / liye / de do" = record_sale; "payment di / rupay diye / cash diya / wasool" = record_payment; "wapis kiye / return" = record_return; "kitna stock baqi hai" = check_stock; "khata / udhar / balance" = check_shop_balance; "aaj ki total sales / hisab" = daily_summary; "reverse / void / undo" = reverse_transaction.',
+      'Roman Urdu cues: "add shop / new shop / nayi dukan / dukan add karo" = add_shop; "add product / new product / naya product / item add karo" = add_product; "restock / load / van mein stock daal / add 20 bread to van" = restock_inventory; "utarey / liye / de do" = record_sale; "payment di / rupay diye / cash diya / wasool" = record_payment; "wapis kiye / return" = record_return; "kitna stock baqi hai" = check_stock; "khata / udhar / balance" = check_shop_balance; "aaj ki total sales / hisab" = daily_summary; "reverse / void / undo" = reverse_transaction.',
     ].join('\n');
 
     const callModel = async (model: string) =>
